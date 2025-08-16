@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Webcam FOV Meter</title>
+  <style>
+    :root{
+      --bg:#0b1020; --fg:#e6e9f2; --muted:#9aa4b2; --accent:#6aa6ff; --card:#121832; --good:#38b000; --warn:#ffcc00;
+    }
+    *{box-sizing:border-box}
+    body{margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial; background:var(--bg); color:var(--fg)}
+    header{padding:16px 20px; border-bottom:1px solid #1f2747; position:sticky; top:0; background:linear-gradient(180deg, #0b1020cc, #0b102000)}
+    h1{margin:0; font-size:20px}
+    main{display:grid; gap:16px; grid-template-columns: 1.2fr 1fr; padding:16px; max-width:1200px; margin:0 auto}
+    .panel{background:var(--card); border:1px solid #1f2747; border-radius:16px; padding:14px}
+    .videoWrap{position:relative; border-radius:12px; overflow:hidden; aspect-ratio:16/9; background:#05070f}
+    video{width:100%; height:100%; object-fit:contain; background:#000}
+    canvas.overlay{position:absolute; inset:0; pointer-events:none}
+    .row{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
+    label{font-size:12px; color:var(--muted)}
+    input, select, button{background:#0f1630; color:var(--fg); border:1px solid #233055; padding:8px 10px; border-radius:10px}
+    input[type="number"]{width:110px}
+    button{cursor:pointer}
+    button.primary{background:var(--accent); border-color:transparent; color:#05122a; font-weight:600}
+    button.ghost{background:transparent}
+    .stats{display:grid; grid-template-columns:repeat(2,1fr); gap:10px}
+    .stat{background:#0c132a; padding:10px; border-radius:12px; border:1px solid #1f2747}
+    .stat h3{margin:0; font-size:12px; color:var(--muted)}
+    .stat p{margin:2px 0 0; font-size:16px; font-weight:700}
+    .help{font-size:12px; color:var(--muted)}
+    .warning{color:var(--warn)}
+    .ok{color:var(--good)}
+    .list{max-height:220px; overflow:auto; border:1px solid #1f2747; border-radius:10px; padding:8px}
+    .small{font-size:12px}
+    .dot{display:inline-block; width:8px; height:8px; border-radius:50%; background:#2dd4bf; margin-right:8px}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📐 Webcam FOV Meter — measure your camera’s maximum field of view</h1>
+  </header>
+  <main>
+    <section class="panel">
+      <div class="videoWrap" id="videoWrap">
+        <video id="video" autoplay playsinline></video>
+        <canvas class="overlay" id="overlay"></canvas>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="btnStart">Start camera</button>
+        <button id="btnFreeze">Freeze frame</button>
+        <button id="btnClear">Clear line</button>
+        <span class="help">Tip: Hold a ruler or any object of <em>known length</em> flat against the wall, center of frame. Click two points on the frozen frame to mark its ends.</span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label>Known object length
+          <input type="number" id="objLen" value="30" step="0.1"> 
+        </label>
+        <select id="objUnit">
+          <option value="cm">cm</option>
+          <option value="in">in</option>
+        </select>
+        <label>Distance camera ↔ object plane
+          <input type="number" id="distance" value="100" step="0.1">
+        </label>
+        <select id="distUnit">
+          <option value="cm" selected>cm</option>
+          <option value="in">in</option>
+        </select>
+        <button id="btnCompute">Compute FOV</button>
+      </div>
+      <div class="row small" style="margin-top:6px">
+        <span class="help">Distance means straight-line distance from the camera lens to the object/ruler. Keep the ruler perpendicular to the viewing direction.</span>
+      </div>
+      <div class="stats" style="margin-top:12px">
+        <div class="stat"><h3>Horizontal FOV</h3><p id="hFov">—</p></div>
+        <div class="stat"><h3>Vertical FOV</h3><p id="vFov">—</p></div>
+        <div class="stat"><h3>Diagonal FOV</h3><p id="dFov">—</p></div>
+        <div class="stat"><h3>Frame (px)</h3><p id="pxSize">—</p></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2 style="margin-top:0">Camera & Track Info</h2>
+      <div class="row" style="margin-bottom:8px">
+        <label>Video device</label>
+        <select id="deviceSelect"></select>
+        <label>Resolution</label>
+        <select id="resSelect"></select>
+        <button id="btnApply">Apply</button>
+      </div>
+      <div class="list small" id="caps"></div>
+      <p class="help" style="margin-top:10px">
+        <span class="dot"></span>To find the <strong>maximum</strong> what proctoring apps could see, switch to the widest camera (e.g., “ultra‑wide”) and the highest resolution, then measure the FOV here. Some apps can also digitally zoom <em>out</em> (uncrop) or switch lenses.
+      </p>
+      <ul class="small">
+        <li>Auto zoom/crop can change FOV. If your track exposes <code>zoom</code> capability, set it to its <em>minimum</em> value for the widest view.</li>
+        <li>Lighting and focus don’t affect FOV, but lens choice and digital cropping do.</li>
+        <li>Repeat the measurement for each camera device listed to capture worst‑case.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    const ctx = overlay.getContext('2d');
+
+    const btnStart = document.getElementById('btnStart');
+    const btnFreeze = document.getElementById('btnFreeze');
+    const btnClear = document.getElementById('btnClear');
+    const btnCompute = document.getElementById('btnCompute');
+    const btnApply = document.getElementById('btnApply');
+
+    const objLen = document.getElementById('objLen');
+    const objUnit = document.getElementById('objUnit');
+    const distance = document.getElementById('distance');
+    const distUnit = document.getElementById('distUnit');
+
+    const hFovEl = document.getElementById('hFov');
+    const vFovEl = document.getElementById('vFov');
+    const dFovEl = document.getElementById('dFov');
+    const pxSizeEl = document.getElementById('pxSize');
+
+    const deviceSelect = document.getElementById('deviceSelect');
+    const resSelect = document.getElementById('resSelect');
+    const capsEl = document.getElementById('caps');
+
+    let stream = null;
+    let track = null;
+    let frozen = false;
+    let line = []; // two points [{x,y},{x,y}]
+
+    function resizeOverlay(){
+      const rect = video.getBoundingClientRect();
+      overlay.width = rect.width * devicePixelRatio;
+      overlay.height = rect.height * devicePixelRatio;
+      overlay.style.width = rect.width + 'px';
+      overlay.style.height = rect.height + 'px';
+      draw();
+    }
+
+    function draw(){
+      ctx.clearRect(0,0,overlay.width,overlay.height);
+      if(line.length===2){
+        ctx.lineWidth = 4 * devicePixelRatio;
+        ctx.strokeStyle = '#6aa6ff';
+        ctx.beginPath();
+        ctx.moveTo(line[0].x, line[0].y);
+        ctx.lineTo(line[1].x, line[1].y);
+        ctx.stroke();
+        ctx.fillStyle = '#6aa6ff';
+        for(const p of line){
+          ctx.beginPath(); ctx.arc(p.x,p.y,6*devicePixelRatio,0,Math.PI*2); ctx.fill();
+        }
+        // length label
+        const len = Math.hypot(line[1].x-line[0].x, line[1].y-line[0].y) / devicePixelRatio;
+        ctx.font = `${14*devicePixelRatio}px system-ui, -apple-system, Segoe UI, Roboto`;
+        ctx.fillStyle = '#e6e9f2';
+        ctx.fillText(`${len.toFixed(1)} px`, (line[0].x+line[1].x)/2 + 8*devicePixelRatio, (line[0].y+line[1].y)/2 - 8*devicePixelRatio);
+      }
+    }
+
+    function pxToVideoSpace(pt){
+      // map click coords (CSS pixels) to canvas pixels
+      const rect = overlay.getBoundingClientRect();
+      const x = (pt.clientX - rect.left) * devicePixelRatio;
+      const y = (pt.clientY - rect.top) * devicePixelRatio;
+      return {x,y};
+    }
+
+    overlay.addEventListener('click', (e)=>{
+      if(!frozen) return; // only annotate on frozen frame for accuracy
+      const p = pxToVideoSpace(e);
+      if(line.length<2){
+        line.push(p);
+      } else {
+        line = [p];
+      }
+      draw();
+    });
+
+    btnClear.addEventListener('click', ()=>{ line=[]; draw(); });
+
+    async function listDevices(){
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const vids = devices.filter(d=>d.kind==='videoinput');
+      deviceSelect.innerHTML = '';
+      vids.forEach((d,i)=>{
+        const opt = document.createElement('option');
+        opt.value = d.deviceId; opt.textContent = d.label || `Camera ${i+1}`;
+        deviceSelect.appendChild(opt);
+      });
+      if(vids.length===0){
+        const opt = document.createElement('option'); opt.textContent = 'No cameras found';
+        deviceSelect.appendChild(opt);
+      }
+      // populate common resolutions
+      resSelect.innerHTML = '';
+      const commons = [
+        [3840,2160], [2560,1440], [1920,1080], [1280,720], [1024,576], [640,480]
+      ];
+      for(const [w,h] of commons){
+        const o=document.createElement('option'); o.value=`${w}x${h}`; o.textContent=`${w}×${h}`; resSelect.appendChild(o);
+      }
+    }
+
+    async function start(constraints){
+      if(stream){ stream.getTracks().forEach(t=>t.stop()); }
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = stream;
+      track = stream.getVideoTracks()[0];
+      frozen = false; line=[]; draw();
+
+      await new Promise(r=>video.onloadedmetadata=r);
+      pxSizeEl.textContent = `${video.videoWidth} × ${video.videoHeight}`;
+      resizeOverlay();
+      window.addEventListener('resize', resizeOverlay);
+
+      showCaps();
+    }
+
+    function showCaps(){
+      if(!track){ capsEl.textContent=''; return; }
+      const cap = track.getCapabilities ? track.getCapabilities() : {};
+      const settings = track.getSettings ? track.getSettings() : {};
+      const lines = [];
+      lines.push(`<b>Settings</b>`);
+      for(const k of ['deviceId','facingMode','width','height','frameRate','aspectRatio','zoom']){
+        if(settings[k]!==undefined) lines.push(`${k}: ${settings[k]}`);
+      }
+      lines.push('<b>Capabilities</b>');
+      for(const k of Object.keys(cap)){
+        const v = cap[k];
+        if(typeof v === 'object'){
+          lines.push(`${k}: ${JSON.stringify(v)}`);
+        } else {
+          lines.push(`${k}: ${v}`);
+        }
+      }
+      capsEl.innerHTML = lines.map(l=>`<div>${l}</div>`).join('');
+    }
+
+    btnStart.addEventListener('click', async ()=>{
+      await listDevices();
+      const deviceId = deviceSelect.value;
+      await start({ video: { deviceId: deviceId ? {exact: deviceId}: undefined, width: {ideal: 1920}, height:{ideal:1080} }, audio:false});
+    });
+
+    btnApply.addEventListener('click', async ()=>{
+      const deviceId = deviceSelect.value;
+      const [w,h] = (resSelect.value||'1920x1080').split('x').map(Number);
+      await start({ video: { deviceId: deviceId ? {exact: deviceId}: undefined, width: {ideal:w}, height:{ideal:h} }, audio:false});
+    });
+
+    btnFreeze.addEventListener('click', ()=>{
+      frozen = !frozen;
+      btnFreeze.textContent = frozen ? 'Unfreeze' : 'Freeze frame';
+    });
+
+    function toMeters(val, unit){
+      if(unit==='cm') return val/100;
+      if(unit==='in') return val*0.0254;
+      return val; // meters
+    }
+
+    function computeFOV(){
+      if(!video.videoWidth) return alert('Camera not started yet.');
+      if(line.length!==2) return alert('Click two points (ends of the known-length object) on the frozen frame.');
+
+      const dx = (line[1].x - line[0].x) / devicePixelRatio;
+      const dy = (line[1].y - line[0].y) / devicePixelRatio;
+      const pxLen = Math.hypot(dx,dy); // in CSS px relative to rendered video box
+
+      // Map overlay pixels to actual video pixels proportionally
+      const renderW = overlay.clientWidth; const renderH = overlay.clientHeight;
+      const videoW = video.videoWidth; const videoH = video.videoHeight;
+
+      // When object-fit:contain, we need the scale factor from video px -> rendered px
+      const scale = Math.min(renderW / videoW, renderH / videoH);
+      const pxLenVideo = pxLen / scale; // length in native video pixels
+
+      const L = toMeters(parseFloat(objLen.value), objUnit.value); // meters
+      const D = toMeters(parseFloat(distance.value), distUnit.value); // meters
+      if(!(L>0 && D>0)) return alert('Enter positive values for length and distance.');
+
+      // Scene width corresponding to full frame width at depth D
+      const frameWidthPx = videoW;
+      const W_scene = L * (frameWidthPx / pxLenVideo); // meters
+      const H_scene = W_scene * (videoH / videoW); // meters (assuming square pixels)
+      const diag_scene = Math.hypot(W_scene, H_scene);
+
+      const hFov = 2 * Math.atan( (W_scene) / (2*D) );
+      const vFov = 2 * Math.atan( (H_scene) / (2*D) );
+      const dFov = 2 * Math.atan( (diag_scene) / (2*D) );
+
+      const deg = r=> (r*180/Math.PI).toFixed(2) + '°';
+      hFovEl.textContent = deg(hFov);
+      vFovEl.textContent = deg(vFov);
+      dFovEl.textContent = deg(dFov);
+      pxSizeEl.textContent = `${videoW} × ${videoH}`;
+    }
+
+    btnCompute.addEventListener('click', computeFOV);
+
+    // Attempt to pre-populate device list on load (requires permissions in some browsers)
+    (async()=>{
+      try{ await listDevices(); }catch(e){}
+    })();
+  </script>
+</body>
+</html>
